@@ -209,6 +209,10 @@ ConnectWise gives a purchase order line no project or ticket reference, so the t
 - `cw_search_opportunity_notes` — Search notes on an opportunity
 - `cw_search_sales_stages` — List sales pipeline stages
 
+### Documents
+- `cw_search_documents` — List documents attached to a record (`recordType` defaults to `Opportunity`, plus `recordId`): id, title, fileName and lastUpdated
+- `cw_download_document` — Download a document by ID as `{fileName, contentType, base64}` (files over 10 MiB are refused)
+
 ### Catalog (Products)
 - `cw_search_catalog_items` — Search product catalog items
 - `cw_get_catalog_item` — Get a catalog item by ID
