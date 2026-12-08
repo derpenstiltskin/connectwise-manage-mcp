@@ -145,5 +145,11 @@ docker compose logs connectwise-manage-mcp | grep "\[auth\]"
 **`AADSTS65001` — user has not consented / no role assigned**
 The user hasn't been assigned the `CWM.Access` app role. Complete Step 8 above.
 
+**Users have to click Reconnect about once an hour**
+Entra access tokens last 60–90 minutes. When one expires, the server answers with a 401 carrying `WWW-Authenticate: Bearer error="invalid_token"`, and the client should use its refresh token without asking the user. Older server versions sent no challenge on that 401, so clients dropped the connection instead: upgrade. To confirm refreshes are happening, look for `token_exchange_ok` lines with `"grant_type":"refresh_token"`. A refresh Entra refuses is logged as `token_exchange_rejected` with an `aadsts` code. For example, AADSTS70043 means a Conditional Access sign-in frequency policy expired the session, and AADSTS700082 means the refresh token went unused for 90 days.
+```bash
+docker compose logs connectwise-manage-mcp | grep -E "token_exchange|JWT validation failed"
+```
+
 **`accessTokenAcceptedVersion` was not saved**
 Go back to the Manifest and verify the field is present with value `2` (integer, not string). If Azure reset it during a save, re-add it.

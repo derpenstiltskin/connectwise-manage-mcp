@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { AuthError, type EntraConfig } from "./types.js";
-import { validateToken } from "./middleware.js";
+import { bearerChallenge, validateToken } from "./middleware.js";
 
 // ---------------------------------------------------------------------------
 // Mock jose so tests don't hit real Azure AD
@@ -16,7 +16,7 @@ vi.mock("jose", async () => {
   };
 });
 
-import { jwtVerify } from "jose";
+import { errors, jwtVerify } from "jose";
 
 type MockJwtVerifyResult = Awaited<ReturnType<typeof jwtVerify>>;
 
@@ -185,5 +185,73 @@ describe("static bearer token comparison", () => {
 
   it("returns false for empty string vs stored token", () => {
     expect(compareTokens("", "secret-token")).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Expired tokens and the 401 challenge
+// ---------------------------------------------------------------------------
+
+describe("validateToken with an expired token", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const expiredPayload = {
+    aud: "test-client-id",
+    exp: Math.floor(Date.now() / 1000) - 120,
+  };
+  const expiredToken = `h.${Buffer.from(JSON.stringify(expiredPayload)).toString("base64url")}.s`;
+
+  function audMismatch() {
+    return new errors.JWTClaimValidationFailed('unexpected "aud" claim value', expiredPayload, "aud", "check_failed");
+  }
+
+  it("reports the expiry, not the audience mismatch from the other audiences", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Audiences are tried in order: api://test-client-id (mismatch),
+    // test-client-id (the token's own: expired), then api://... deduped.
+    vi.mocked(jwtVerify)
+      .mockRejectedValueOnce(audMismatch())
+      .mockRejectedValueOnce(new errors.JWTExpired('"exp" claim timestamp check failed', expiredPayload, "exp", "check_failed"))
+      .mockRejectedValue(audMismatch());
+
+    const error = await validateToken(expiredToken, config, mockJwks).catch((e) => e);
+
+    expect(error).toBeInstanceOf(AuthError);
+    expect((error as AuthError).statusCode).toBe(401);
+    expect(error.message).toContain('"exp" claim timestamp check failed');
+    const line = errorLog.mock.calls.map((c) => String(c[0])).find((l) => l.includes("JWT validation failed"));
+    expect(line).toContain("reason=ERR_JWT_EXPIRED");
+    expect(line).toMatch(/expiredSecondsAgo=1[12]\d/);
+    expect(line).not.toContain(expiredToken);
+    errorLog.mockRestore();
+  });
+
+  it("falls back to the audience mismatch when that is the only failure", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(jwtVerify).mockRejectedValue(audMismatch());
+
+    const error = await validateToken(expiredToken, config, mockJwks).catch((e) => e);
+
+    expect(error.message).toContain('"aud"');
+    const line = errorLog.mock.calls.map((c) => String(c[0])).find((l) => l.includes("JWT validation failed"));
+    expect(line).toContain("reason=ERR_JWT_CLAIM_VALIDATION_FAILED:aud");
+    errorLog.mockRestore();
+  });
+});
+
+describe("bearerChallenge", () => {
+  it("is the bare resource_metadata challenge when no token was sent", () => {
+    expect(bearerChallenge(config)).toBe(
+      'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"',
+    );
+  });
+
+  it("names invalid_token for a rejected token", () => {
+    expect(bearerChallenge(config, "invalid_token")).toBe(
+      'Bearer error="invalid_token", error_description="The access token is invalid or expired", ' +
+        'resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"',
+    );
   });
 });

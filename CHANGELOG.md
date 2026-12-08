@@ -7,6 +7,9 @@
 
 ### Fixed
 
+- **Entra ID OAuth: users no longer have to reconnect when their access token expires.** A rejected bearer token on `/mcp` was answered with a bare 401. A 401 for an invalid or expired token now carries `WWW-Authenticate: Bearer error="invalid_token", error_description="…", resource_metadata="…"` (RFC 6750 §3, RFC 9728). MCP clients such as Claude use that challenge to redeem their refresh token. Without it, an Entra access token expiring after its normal 60–90 minutes looked like a dead connection. A 403 for a missing app role is unchanged.
+- **Clearer token failure logs.** jose checks `aud` before `exp`, so an expired token was reported as "unexpected aud claim value" from whichever audience was tried last. The audience the token actually carries now decides the error, so the 401 and the log say it expired. The `[auth] JWT validation failed` line adds `reason=<jose code>` and `expiredSecondsAgo=<n>`. The token endpoint logs `token_exchange_ok` with the grant type for every successful exchange. `token_exchange_rejected` adds `grant_type` and the Entra `aadsts` error number. Neither line logs the description text, a token or the authorization code.
+
 - **ITCSNY / Claude read-tool false positives.** Every registered MCP tool now advertises explicit `readOnlyHint` annotations so clients do not treat ConnectWise Manage reads as possible writes. Read tools (63) use `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: true`. Write tools (26) use `readOnlyHint: false`, with `destructiveHint: true` for deletes/patches/moves/irreversible posts (14, including `cw_create_time_entry` which may PATCH ticket `automaticEmail*` flags) and `destructiveHint: false` for pure creates/additive posts (12). Matches Conduit's connectwise-psa tiers (63 read / 25 write / 1 admin; `cw_close_adjustment` is the admin tool and is destructive at the MCP layer).
 
 ### Security

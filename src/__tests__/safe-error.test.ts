@@ -20,7 +20,7 @@ import {
   redactSecrets,
   safeErrorDetail,
 } from "../safe-error.js";
-import { handleToken, safeOAuthErrorCode } from "../auth/routes.js";
+import { aadstsCode, handleToken, safeOAuthErrorCode } from "../auth/routes.js";
 import type { EntraConfig } from "../auth/types.js";
 
 const REFERENCE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
@@ -623,9 +623,40 @@ describe("token exchange logging", () => {
     expect(errorLog).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(errorLog.mock.calls[0][0]))).toEqual({
       event: "token_exchange_rejected",
+      grant_type: "authorization_code",
       status: 400,
       error: "invalid_grant",
+      aadsts: "AADSTS70008",
     });
+  });
+
+  it("logs a successful exchange with its grant type and nothing from the tokens", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        response(JSON.stringify({ access_token: "SECRET-ACCESS-TOKEN", refresh_token: "SECRET-REFRESH-TOKEN" }), 200),
+      ),
+    );
+    const { res, captured } = tokenResponse();
+
+    await handleToken(tokenRequest(), res, config);
+
+    expect(captured.status).toBe(200);
+    expect(JSON.parse(String(errorLog.mock.calls[0][0]))).toEqual({
+      event: "token_exchange_ok",
+      grant_type: "authorization_code",
+    });
+    expect(logged()).not.toContain("SECRET-ACCESS-TOKEN");
+    expect(logged()).not.toContain("SECRET-REFRESH-TOKEN");
+    expect(logged()).not.toContain("SECRET-AUTH-CODE");
+  });
+
+  it.each([
+    ["a description with a code", "AADSTS70043: The refresh token has expired. Trace ID: x", "AADSTS70043"],
+    ["no code", "something went wrong", undefined],
+    ["not a string", 42, undefined],
+  ])("extracts only the AADSTS number from %s", (_label, description, expected) => {
+    expect(aadstsCode(description)).toBe(expected);
   });
 
   it("never logs the Azure body, the description, a token or the authorisation code", async () => {
@@ -638,8 +669,10 @@ describe("token exchange logging", () => {
 
     await handleToken(tokenRequest(), tokenResponse().res, config);
 
+    // The AADSTS number is logged on purpose (it names the cause); the rest
+    // of the description, with its trace id, is not.
     const output = logged();
-    expect(output).not.toContain("AADSTS70008");
+    expect(output).not.toContain("trace 11111111");
     expect(output).not.toContain("SECRET-REFRESH-TOKEN");
     expect(output).not.toContain("SECRET-AUTH-CODE");
   });

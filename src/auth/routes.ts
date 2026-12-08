@@ -24,6 +24,22 @@ export function safeOAuthErrorCode(value: unknown): string {
   return typeof value === "string" && /^[a-z_]{1,40}$/.test(value) ? value : "unrecognised_error";
 }
 
+/** The grant_type of a token request, or "other" for anything unexpected. */
+function safeGrantType(value: string | null): string {
+  return value === "authorization_code" || value === "refresh_token" ? value : "other";
+}
+
+/**
+ * The Entra error number (e.g. "AADSTS70043") from an error_description, or
+ * undefined. Only the code is kept: it names the cause (expired refresh token,
+ * sign-in frequency, revoked session) without the description's trace and
+ * correlation ids.
+ */
+export function aadstsCode(description: unknown): string | undefined {
+  if (typeof description !== "string") return undefined;
+  return /\bAADSTS\d{4,8}\b/.exec(description)?.[0];
+}
+
 const MAX_BODY_BYTES = 65_536; // 64 KB — sufficient for any OAuth request body
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -202,6 +218,7 @@ export async function handleToken(
 ): Promise<void> {
   const body = await readBody(req);
   const params = new URLSearchParams(body);
+  const grantType = safeGrantType(params.get("grant_type"));
 
   // Override client_id; drop resource (Azure AD v2 uses scope, not resource —
   // sending both causes AADSTS9010010 when they don't match)
@@ -237,13 +254,17 @@ export async function handleToken(
       } catch {
         sanitized = { error: "invalid_request" };
       }
-      // Log the status and the OAuth error code only. The raw Azure body is
-      // never logged: it can carry tenant detail, trace ids and token material.
+      // Log the status, grant type, OAuth error code and AADSTS number only.
+      // The raw Azure body is never logged: it can carry tenant detail, trace
+      // ids and token material.
+      const aadsts = aadstsCode(sanitized.error_description);
       console.error(
         JSON.stringify({
           event: "token_exchange_rejected",
+          grant_type: grantType,
           status: azureRes.status,
           error: safeOAuthErrorCode(sanitized.error),
+          ...(aadsts ? { aadsts } : {}),
         }),
       );
       res.writeHead(azureRes.status, { "Content-Type": "application/json" });
@@ -251,6 +272,9 @@ export async function handleToken(
       return;
     }
 
+    // One line per successful exchange, so the logs show whether clients are
+    // refreshing at all. Nothing from the request or the tokens is logged.
+    console.error(JSON.stringify({ event: "token_exchange_ok", grant_type: grantType }));
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(azureBody);
   } catch (err) {
