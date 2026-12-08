@@ -176,6 +176,48 @@ export class CwManageClient {
       params?: Record<string, string | number | undefined>;
     },
   ): Promise<T> {
+    const response = await this.send(method, path, options);
+
+    // Some endpoints return 204 No Content
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    return (await response.json()) as T;
+  }
+
+  /**
+   * GET a binary resource (e.g. /system/documents/{id}/download) and return
+   * its raw bytes with the response's Content-Type and Content-Disposition.
+   * Errors, URL guarding and redirects are handled exactly as in request().
+   */
+  async download(path: string): Promise<{
+    bytes: Uint8Array;
+    contentType: string | null;
+    contentDisposition: string | null;
+  }> {
+    const response = await this.send("GET", path, undefined, "*/*");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return {
+      bytes,
+      contentType: response.headers?.get("content-type") ?? null,
+      contentDisposition: response.headers?.get("content-disposition") ?? null,
+    };
+  }
+
+  /**
+   * Shared fetch path: URL guard, query params, TLS dispatcher, redirect
+   * policy and CwApiError on a non-2xx. Returns the successful Response.
+   */
+  private async send(
+    method: string,
+    path: string,
+    options?: {
+      body?: unknown;
+      params?: Record<string, string | number | undefined>;
+    },
+    accept?: string,
+  ): Promise<Response> {
     // Re-checked per request so a hostname re-pointed after the last call is caught.
     // Known gap (documented, not closed): DNS can change between this lookup and
     // the connection. Closing it needs a runtime lookup/dispatcher that pins the
@@ -202,7 +244,7 @@ export class CwManageClient {
     const blockRedirects = this.untrustedBaseUrl !== undefined;
     const fetchOptions: RequestInit = {
       method,
-      headers: this.defaultHeaders(),
+      headers: accept ? { ...this.defaultHeaders(), Accept: accept } : this.defaultHeaders(),
       redirect: blockRedirects ? "manual" : "follow",
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     };
@@ -253,12 +295,7 @@ export class CwManageClient {
       throw error;
     }
 
-    // Some endpoints return 204 No Content
-    if (response.status === 204) {
-      return undefined as T;
-    }
-
-    return (await response.json()) as T;
+    return response;
   }
 
   /** GET helper */

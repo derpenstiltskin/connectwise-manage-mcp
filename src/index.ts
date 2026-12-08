@@ -48,7 +48,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { getEntraConfig, createJwksClient, validateToken } from "./auth/middleware.js";
+import { bearerChallenge, getEntraConfig, createJwksClient, validateToken } from "./auth/middleware.js";
 import {
   handleProtectedResource,
   handleAuthServerMetadata,
@@ -314,7 +314,7 @@ export async function startHttpTransport(): Promise<HttpServer> {
           if (!authHeader?.startsWith("Bearer ")) {
             res.writeHead(401, {
               "Content-Type": "application/json",
-              "WWW-Authenticate": `Bearer resource_metadata="${entraConfig.serverUrl}/.well-known/oauth-protected-resource"`,
+              "WWW-Authenticate": bearerChallenge(entraConfig),
             });
             res.end(
               JSON.stringify({
@@ -351,7 +351,15 @@ export async function startHttpTransport(): Promise<HttpServer> {
             );
           } catch (err) {
             if (err instanceof AuthError) {
-              res.writeHead(err.statusCode, { "Content-Type": "application/json" });
+              // A 401 must carry an invalid_token challenge: without it MCP
+              // clients treat an expired token as a dead connection and make
+              // the user reconnect instead of using their refresh token.
+              res.writeHead(err.statusCode, {
+                "Content-Type": "application/json",
+                ...(err.statusCode === 401
+                  ? { "WWW-Authenticate": bearerChallenge(entraConfig, "invalid_token") }
+                  : {}),
+              });
               res.end(JSON.stringify({ error: "auth_failed", message: err.message }));
             } else {
               console.error("[auth] Unexpected validation error:", err);
