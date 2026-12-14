@@ -207,6 +207,8 @@ ConnectWise gives a purchase order line no project or ticket reference, so the t
 - `cw_get_opportunity` — Get an opportunity by ID
 - `cw_search_opportunity_forecasts` — Search opportunity forecast lines
 - `cw_search_opportunity_notes` — Search notes on an opportunity
+- `cw_create_opportunity_note` — Add a note to an opportunity (`opportunityId`, `text`, `typeId`, optional `flagged`). Returns the created note's id, type, text and `_info.lastUpdated` / `_info.updatedBy`
+- `cw_list_note_types` — List note types (`GET /company/noteTypes`): id and name, for `typeId`
 - `cw_search_sales_stages` — List sales pipeline stages
 
 ### Documents

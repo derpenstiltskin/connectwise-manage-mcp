@@ -69,6 +69,7 @@ const READ_TOOLS = new Set([
   "cw_search_opportunities",
   "cw_search_opportunity_forecasts",
   "cw_search_opportunity_notes",
+  "cw_list_note_types",
   "cw_search_procurement_products",
   "cw_search_project_tickets",
   "cw_search_projects",
@@ -87,6 +88,7 @@ const ADDITIVE_WRITE_TOOLS = new Set([
   "cw_add_project_ticket_note",
   "cw_add_ticket_note",
   "cw_create_activity",
+  "cw_create_opportunity_note",
   "cw_create_adjustment",
   "cw_create_agreement_addition",
   "cw_create_catalog_item",
@@ -147,7 +149,7 @@ async function listTools(): Promise<ListedTool[]> {
 describe("MCP tool annotations", () => {
   it("advertises an explicit readOnlyHint on every registered tool", async () => {
     const tools = await listTools();
-    expect(tools.length).toBe(91);
+    expect(tools.length).toBe(93);
 
     const missing = tools.filter((tool) => typeof tool.annotations?.readOnlyHint !== "boolean");
     expect(missing.map((tool) => tool.name)).toEqual([]);
@@ -193,6 +195,6 @@ describe("MCP tool annotations", () => {
       write: write.length,
       destructive: destructive.length,
       additive: write.length - destructive.length,
-    }).toEqual({ read: 65, write: 26, destructive: 14, additive: 12 });
+    }).toEqual({ read: 66, write: 27, destructive: 14, additive: 13 });
   });
 });

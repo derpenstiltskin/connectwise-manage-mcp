@@ -2,7 +2,34 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CwManageClient } from "../api-client.js";
 import { customFieldConditionsSchema } from "./custom-field-conditions.js";
-import { READ_ONLY } from "./annotations.js";
+import { ADDITIVE_WRITE, READ_ONLY } from "./annotations.js";
+
+/** An opportunity note as returned by POST /sales/opportunities/{id}/notes. */
+interface OpportunityNoteRecord {
+  id?: number;
+  opportunityId?: number;
+  text?: string;
+  type?: { id?: number; name?: string };
+  flagged?: boolean;
+  enteredBy?: string;
+  _info?: Record<string, unknown>;
+}
+
+/** The fields a caller needs back from a created note. */
+export function summarizeOpportunityNote(note: OpportunityNoteRecord) {
+  return {
+    id: note.id,
+    opportunityId: note.opportunityId,
+    type: note.type ? { id: note.type.id, name: note.type.name } : undefined,
+    text: note.text,
+    flagged: note.flagged,
+    enteredBy: note.enteredBy,
+    _info: {
+      lastUpdated: note._info?.lastUpdated,
+      updatedBy: note._info?.updatedBy,
+    },
+  };
+}
 
 export function registerOpportunityTools(server: McpServer, client: CwManageClient) {
   server.tool(
@@ -74,6 +101,45 @@ export function registerOpportunityTools(server: McpServer, client: CwManageClie
         pageSize: pageSize ?? 25,
       });
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+    },
+  );
+
+  server.tool(
+    "cw_create_opportunity_note",
+    "Add a note to a sales opportunity. typeId is a note type ID from cw_list_note_types. Returns the created note: id, type, text, flagged and _info.lastUpdated / _info.updatedBy.",
+    {
+      opportunityId: z.number().int().positive().describe("Opportunity ID"),
+      text: z.string().min(1).describe("Note text"),
+      typeId: z.number().int().positive().describe("Note type ID (see cw_list_note_types)"),
+      flagged: z.boolean().optional().describe("Flag the note (default: false)"),
+    },
+    ADDITIVE_WRITE,
+    async ({ opportunityId, text, typeId, flagged }) => {
+      const body: Record<string, unknown> = { text, type: { id: typeId } };
+      if (flagged !== undefined) body.flagged = flagged;
+      const note = await client.post<OpportunityNoteRecord>(
+        `/sales/opportunities/${opportunityId}/notes`,
+        body,
+      );
+      return {
+        content: [{ type: "text", text: JSON.stringify(summarizeOpportunityNote(note), null, 2) }],
+      };
+    },
+  );
+
+  server.tool(
+    "cw_list_note_types",
+    "List the note types defined in ConnectWise Manage (GET /company/noteTypes): each type's id and name. Use an id as typeId for cw_create_opportunity_note.",
+    {},
+    READ_ONLY,
+    async () => {
+      const types = await client.get<Array<{ id?: number; name?: string }>>("/company/noteTypes", {
+        fields: "id,name",
+        orderBy: "name asc",
+        pageSize: 1000,
+      });
+      const list = (Array.isArray(types) ? types : []).map((t) => ({ id: t.id, name: t.name }));
+      return { content: [{ type: "text", text: JSON.stringify(list, null, 2) }] };
     },
   );
 
