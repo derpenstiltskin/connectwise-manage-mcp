@@ -19,12 +19,14 @@
  *   MCP_TRANSPORT               - "stdio" (default) or "http"
  *   MCP_HTTP_PORT               - HTTP port (default: 8080)
  *   MCP_HTTP_HOST               - HTTP bind address. Defaults to 127.0.0.1.
- *                                 Honored only when CONDUIT_S2S_SECRET is set.
- *                                 Without a secret, MCP_ALLOW_INSECURE_DEV=1
- *                                 forces 127.0.0.1.
+ *                                 Honored when CONDUIT_S2S_SECRET is set or
+ *                                 MCP_OAUTH_ENABLED=true. Otherwise
+ *                                 MCP_ALLOW_INSECURE_DEV=1 forces 127.0.0.1.
  *   AUTH_MODE                   - "env" (default) or "gateway" for header-based auth
- *   CONDUIT_S2S_SECRET          - Required to start HTTP. Empty and known
- *                                 placeholders refuse to start.
+ *   CONDUIT_S2S_SECRET          - Required to start HTTP unless
+ *                                 MCP_OAUTH_ENABLED=true. Known placeholders
+ *                                 always refuse to start. When set, every
+ *                                 /mcp request needs X-Gateway-S2S.
  *   MCP_ALLOW_INSECURE_DEV      - Set to "1" to start HTTP without a secret.
  *                                 Listens on 127.0.0.1 only. Local development.
  *
@@ -94,6 +96,10 @@ const PLACEHOLDER_S2S_SECRET_ERROR =
   "Refusing to start HTTP transport: CONDUIT_S2S_SECRET is a known placeholder. " +
   "Generate a secret with `openssl rand -hex 32` and set CONDUIT_S2S_SECRET to that value.";
 
+const OAUTH_ONLY_NOTICE =
+  "[auth] CONDUIT_S2S_SECRET is not set and MCP_OAUTH_ENABLED=true: " +
+  "/mcp is protected by Entra ID OAuth only (no X-Gateway-S2S check).";
+
 const INSECURE_DEV_WARNING =
   "SECURITY WARNING: CONDUIT_S2S_SECRET is empty and MCP_ALLOW_INSECURE_DEV=1. " +
   "HTTP /mcp is starting WITHOUT service-to-service authentication and listens on 127.0.0.1 only. " +
@@ -118,16 +124,24 @@ function isLoopbackHost(host: string): boolean {
 
 /**
  * Secret for X-Gateway-S2S on /mcp. Read at HTTP startup, not module load.
- * Empty fails closed unless MCP_ALLOW_INSECURE_DEV=1. A known placeholder
- * always fails closed. The secret value is never written to logs.
+ * Empty is allowed when Entra OAuth is enabled: every /mcp request then
+ * needs a valid bearer token instead, which is how clients that connect
+ * directly (no signing gateway in front) authenticate. Otherwise empty
+ * fails closed unless MCP_ALLOW_INSECURE_DEV=1. A known placeholder always
+ * fails closed. The secret value is never written to logs.
  */
-function resolveHttpS2sSecret(): string {
+function resolveHttpS2sSecret(oauthEnabled: boolean): string {
   const secret = (process.env.CONDUIT_S2S_SECRET ?? "").trim();
   if (KNOWN_PLACEHOLDER_SECRETS.has(secret.toLowerCase())) {
     console.error(PLACEHOLDER_S2S_SECRET_ERROR);
     process.exit(1);
   }
   if (secret) return secret;
+
+  if (oauthEnabled) {
+    console.error(OAUTH_ONLY_NOTICE);
+    return "";
+  }
 
   if (process.env.MCP_ALLOW_INSECURE_DEV === "1") {
     console.error(INSECURE_DEV_WARNING);
@@ -139,13 +153,14 @@ function resolveHttpS2sSecret(): string {
 }
 
 /**
- * No secret (insecure-dev bypass only): always 127.0.0.1, including when
- * MCP_HTTP_HOST is a wider address such as 0.0.0.0.
- * A configured secret honors MCP_HTTP_HOST. Unset defaults to 127.0.0.1.
+ * No secret and no OAuth (insecure-dev bypass only): always 127.0.0.1,
+ * including when MCP_HTTP_HOST is a wider address such as 0.0.0.0.
+ * A configured secret or enabled OAuth honors MCP_HTTP_HOST. Unset
+ * defaults to 127.0.0.1.
  */
-function resolveListenHost(s2sSecret: string): string {
+function resolveListenHost(s2sSecret: string, oauthEnabled: boolean): string {
   const configured = (process.env.MCP_HTTP_HOST ?? "").trim();
-  if (s2sSecret) return configured || LOOPBACK_HOST;
+  if (s2sSecret || oauthEnabled) return configured || LOOPBACK_HOST;
   if (configured && !isLoopbackHost(configured)) {
     console.error(
       `WARNING: MCP_HTTP_HOST=${configured} is not a loopback address. ` +
@@ -174,19 +189,19 @@ async function startStdioTransport(): Promise<void> {
 let httpServer: HttpServer | undefined;
 
 export async function startHttpTransport(): Promise<HttpServer> {
-  const s2sSecret = resolveHttpS2sSecret();
+  const oauthEnabled = process.env.MCP_OAUTH_ENABLED === "true";
+  const s2sSecret = resolveHttpS2sSecret(oauthEnabled);
   const port = parseInt(process.env.MCP_HTTP_PORT || "8080", 10);
   // Loopback unless the operator opts into a wider bind. A wider bind is
   // honored only when CONDUIT_S2S_SECRET is set. The insecure-dev bypass
   // always listens on 127.0.0.1, including when the image sets 0.0.0.0.
-  const host = resolveListenHost(s2sSecret);
+  const host = resolveListenHost(s2sSecret, oauthEnabled);
   const authMode = process.env.AUTH_MODE || "env";
   const isGatewayMode = authMode === "gateway";
 
   // ---------------------------------------------------------------------------
   // Entra ID auth setup (optional)
   // ---------------------------------------------------------------------------
-  const oauthEnabled = process.env.MCP_OAUTH_ENABLED === "true";
   let entraConfig: ReturnType<typeof getEntraConfig> | null = null;
   let jwksClient: ReturnType<typeof createJwksClient> | null = null;
 
@@ -279,7 +294,8 @@ export async function startHttpTransport(): Promise<HttpServer> {
 
     // MCP endpoint - stateless: fresh server + transport per request
     if (url.pathname === "/mcp") {
-      // Empty s2sSecret is only reachable when MCP_ALLOW_INSECURE_DEV=1;
+      // Empty s2sSecret is only reachable with Entra OAuth enabled (which
+      // then gates every request below) or MCP_ALLOW_INSECURE_DEV=1;
       // startup refuses otherwise. A configured secret is always enforced,
       // before any credential extraction.
       if (s2sSecret && !verifyS2sHeader(headerValue(req.headers[S2S_HEADER]), s2sSecret)) {
