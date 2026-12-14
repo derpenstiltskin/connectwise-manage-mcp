@@ -35,6 +35,7 @@ import { registerAgreementTools } from "./tools/agreements.js";
 import { registerOpportunityTools } from "./tools/opportunities.js";
 import { registerFinanceProcurementTools } from "./tools/finance-procurement.js";
 import { registerProjectProcurementTools } from "./tools/project-procurement.js";
+import { registerDocumentTools } from "./tools/documents.js";
 import { READ_ONLY } from "./tools/annotations.js";
 
 export type { CwManageConfig };
@@ -180,6 +181,7 @@ export function createMcpServer(configOverride?: CwManageConfig): McpServer {
   registerOpportunityTools(server, client);
   registerFinanceProcurementTools(server, client);
   registerProjectProcurementTools(server, client);
+  registerDocumentTools(server, client);
 
   return server;
 }

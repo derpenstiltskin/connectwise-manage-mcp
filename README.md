@@ -41,7 +41,7 @@ For deploying to **Azure Container Apps** with Entra ID OAuth 2.1, see [AZURE_AC
 | `MCP_TRANSPORT` | No | `stdio` (default) or `http` |
 | `MCP_HTTP_PORT` | No | HTTP port (default: `8080`) |
 | `MCP_HTTP_HOST` | No | Bind address when `MCP_TRANSPORT=http`. Defaults to `127.0.0.1`. A configured `CONDUIT_S2S_SECRET` honors this value. The container image sets `0.0.0.0`. |
-| `CONDUIT_S2S_SECRET` | Yes for HTTP | Service-to-service secret. The HTTP server logs an error and exits non-zero when this is empty or a known placeholder (`changeme`, `secret`, `your-s2s-secret`, `replace-me`, and similar). Compose will not start when it is unset. Never commit a real value. Leave it empty in `.env.example`. |
+| `CONDUIT_S2S_SECRET` | Yes for HTTP, unless `MCP_OAUTH_ENABLED=true` | Service-to-service secret. Leave it unset when clients connect directly and authenticate with Entra ID (`MCP_OAUTH_ENABLED=true`): `/mcp` is then protected by OAuth alone and no `X-Gateway-S2S` header is required. When set, it is enforced even with OAuth on. The HTTP server logs an error and exits non-zero when this is empty or a known placeholder (`changeme`, `secret`, `your-s2s-secret`, `replace-me`, and similar). Compose will not start when it is unset. Never commit a real value. Leave it empty in `.env.example`. |
 | `MCP_ALLOW_INSECURE_DEV` | No | Set to `1` only for local development to start HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning, does not enforce `X-Gateway-S2S`, and listens on `127.0.0.1` only (a wider `MCP_HTTP_HOST` is overridden). A placeholder secret is still refused. |
 | `AUTH_MODE` | No | `env` (default) or `gateway`. Gateway mode requires `X-CW-Company-Id`, `X-CW-Public-Key`, `X-CW-Private-Key`, and `X-CW-Client-Id` on each `/mcp` request. `env` uses `CW_MANAGE_*` after S2S auth succeeds. |
 
@@ -207,7 +207,13 @@ ConnectWise gives a purchase order line no project or ticket reference, so the t
 - `cw_get_opportunity` — Get an opportunity by ID
 - `cw_search_opportunity_forecasts` — Search opportunity forecast lines
 - `cw_search_opportunity_notes` — Search notes on an opportunity
+- `cw_create_opportunity_note` — Add a note to an opportunity (`opportunityId`, `text`, `typeId`, optional `flagged`). Returns the created note's id, type, text and `_info.lastUpdated` / `_info.updatedBy`
+- `cw_list_note_types` — List note types (`GET /company/noteTypes`): id and name, for `typeId`
 - `cw_search_sales_stages` — List sales pipeline stages
+
+### Documents
+- `cw_search_documents` — List documents attached to a record (`recordType` defaults to `Opportunity`, plus `recordId`): id, title, fileName and lastUpdated
+- `cw_download_document` — Download a document by ID as `{fileName, contentType, base64}` (files over 10 MiB are refused)
 
 ### Catalog (Products)
 - `cw_search_catalog_items` — Search product catalog items

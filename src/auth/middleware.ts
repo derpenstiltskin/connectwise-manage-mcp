@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, jwtVerify, type JWTPayload, type RemoteJWKSetOptions } from "jose";
+import { createRemoteJWKSet, errors, jwtVerify, type JWTPayload, type RemoteJWKSetOptions } from "jose";
 import { AuthError, type EntraConfig, type EntraIdentity } from "./types.js";
 
 // ---------------------------------------------------------------------------
@@ -31,6 +31,26 @@ export function getEntraConfig(): EntraConfig {
     serverUrl: serverUrl.replace(/\/$/, ""),
     bearerToken: process.env.MCP_BEARER_TOKEN || undefined,
   };
+}
+
+// ---------------------------------------------------------------------------
+// WWW-Authenticate challenge (RFC 6750 §3, RFC 9728 §5.1)
+// ---------------------------------------------------------------------------
+
+/**
+ * The WWW-Authenticate value for a 401 from /mcp.
+ *
+ * With no error it is the bare challenge sent when the request carried no
+ * token. With `invalid_token` it tells the client the token it sent was
+ * rejected (usually expired), which is the signal MCP clients such as
+ * Claude use to redeem their refresh token instead of dropping the
+ * connection. Both carry resource_metadata so the client can find the
+ * authorization server again.
+ */
+export function bearerChallenge(config: EntraConfig, error?: "invalid_token"): string {
+  const metadata = `resource_metadata="${config.serverUrl}/.well-known/oauth-protected-resource"`;
+  if (!error) return `Bearer ${metadata}`;
+  return `Bearer error="${error}", error_description="The access token is invalid or expired", ${metadata}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -79,7 +99,12 @@ export async function validateToken(
     ...config.extraAudiences,
   ].filter((a, i, arr) => arr.indexOf(a) === i); // deduplicate
 
+  // jose checks aud before exp, so every audience the token does not carry
+  // fails with an aud mismatch while the one it does carry reports the real
+  // problem (typically JWTExpired). Keep that one so the 401 and the log say
+  // "expired", not "unexpected aud".
   let lastError: unknown;
+  let significantError: unknown;
 
   for (const aud of audiencesToTry) {
     try {
@@ -121,26 +146,48 @@ export async function validateToken(
     } catch (err) {
       if (err instanceof AuthError) throw err;
       lastError = err;
+      if (!isAudienceMismatch(err)) significantError ??= err;
     }
   }
 
-  // All audiences failed — log the token's actual aud claim for diagnostics
+  const failure = significantError ?? lastError;
+
+  // All audiences failed — log why, plus the token's aud and expiry for
+  // diagnostics. Never the token itself.
+  let tokenAudience = "undecodable";
+  let expiredSecondsAgo = "";
   try {
     const parts = token.split(".");
     if (parts.length === 3) {
       const decoded = JSON.parse(
         Buffer.from(parts[1]!, "base64url").toString("utf8"),
       ) as EntraJwtPayload;
-      console.error(
-        `[auth] JWT validation failed. tokenAudience=${JSON.stringify(decoded.aud)} triedAudiences=${JSON.stringify(audiencesToTry)}`,
-      );
+      tokenAudience = JSON.stringify(decoded.aud);
+      if (typeof decoded.exp === "number") {
+        const ago = Math.floor(Date.now() / 1000) - decoded.exp;
+        if (ago > 0) expiredSecondsAgo = ` expiredSecondsAgo=${ago}`;
+      }
     }
   } catch {
     // ignore decode errors
   }
+  console.error(
+    `[auth] JWT validation failed. reason=${failureReason(failure)}${expiredSecondsAgo} tokenAudience=${tokenAudience} triedAudiences=${JSON.stringify(audiencesToTry)}`,
+  );
 
   throw new AuthError(
-    `Invalid token: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+    `Invalid token: ${failure instanceof Error ? failure.message : String(failure)}`,
     401,
   );
+}
+
+function isAudienceMismatch(err: unknown): boolean {
+  return err instanceof errors.JWTClaimValidationFailed && err.claim === "aud";
+}
+
+/** A short, log-safe reason: the jose error code (and claim), never a message. */
+function failureReason(err: unknown): string {
+  if (err instanceof errors.JWTClaimValidationFailed) return `${err.code}:${err.claim}`;
+  if (err instanceof errors.JOSEError) return err.code;
+  return err instanceof Error ? err.name : "unknown";
 }

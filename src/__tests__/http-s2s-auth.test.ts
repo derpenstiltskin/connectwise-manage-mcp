@@ -56,6 +56,11 @@ const ENV_KEYS = [
   "CW_MANAGE_CLIENT_ID",
   "CW_MANAGE_URL",
   "CW_MANAGE_REJECT_UNAUTHORIZED",
+  "AZURE_TENANT_ID",
+  "AZURE_CLIENT_ID",
+  "AZURE_AUDIENCE",
+  "MCP_SERVER_URL",
+  "MCP_BEARER_TOKEN",
 ] as const;
 
 const savedEnv = new Map<string, string | undefined>();
@@ -520,5 +525,86 @@ describe("env-mode HTTP still requires S2S", () => {
     ]);
     expect(response.body).not.toContain("header-company-must-not-be-used");
     expect(response.body).not.toContain(S2S_SECRET);
+  });
+});
+
+describe("Entra OAuth without CONDUIT_S2S_SECRET", () => {
+  const BEARER = "static-bearer-do-not-log-91c2";
+
+  function useOAuthEnv(): void {
+    useCredentialEnv();
+    process.env.MCP_OAUTH_ENABLED = "true";
+    process.env.AZURE_TENANT_ID = "00000000-0000-0000-0000-000000000001";
+    process.env.AZURE_CLIENT_ID = "00000000-0000-0000-0000-000000000002";
+    process.env.AZURE_AUDIENCE = "api://00000000-0000-0000-0000-000000000002";
+    process.env.MCP_SERVER_URL = "https://mcp.example.invalid";
+    process.env.MCP_BEARER_TOKEN = BEARER;
+    process.env.AUTH_MODE = "env";
+  }
+
+  it("starts, honors MCP_HTTP_HOST, and logs the OAuth-only notice", async () => {
+    delete process.env.CONDUIT_S2S_SECRET;
+    delete process.env.MCP_ALLOW_INSECURE_DEV;
+    process.env.MCP_HTTP_HOST = "0.0.0.0";
+    useOAuthEnv();
+
+    const logs = captureStderr();
+    const exitSpy = installExitSpy();
+    const { address } = await listen();
+
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(address).toBe("0.0.0.0");
+    expect(logs.text()).toContain("protected by Entra ID OAuth only");
+    expect(logs.text()).not.toContain(BEARER);
+  });
+
+  it("requires a bearer token on /mcp and accepts a valid one without an S2S header", async () => {
+    delete process.env.CONDUIT_S2S_SECRET;
+    delete process.env.MCP_ALLOW_INSECURE_DEV;
+    process.env.MCP_HTTP_HOST = "127.0.0.1";
+    useOAuthEnv();
+    captureStderr();
+
+    const port = (await listen()).port;
+    resetCredentialSpies();
+
+    const anonymous = await sendHttp({
+      port,
+      method: "POST",
+      path: "/mcp",
+      headers: mcpHeaders(),
+      body: toolsListBody,
+    });
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.body).toContain("Bearer token required");
+    expect(getConfigCalls.n).toBe(0);
+
+    const authed = await sendHttp({
+      port,
+      method: "POST",
+      path: "/mcp",
+      headers: mcpHeaders({ authorization: `Bearer ${BEARER}` }),
+      body: toolsListBody,
+    });
+    expect(authed.status).toBe(200);
+  });
+
+  it("still enforces X-Gateway-S2S when a secret is set alongside OAuth", async () => {
+    process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
+    delete process.env.MCP_ALLOW_INSECURE_DEV;
+    process.env.MCP_HTTP_HOST = "127.0.0.1";
+    useOAuthEnv();
+    captureStderr();
+
+    const port = (await listen()).port;
+    const response = await sendHttp({
+      port,
+      method: "POST",
+      path: "/mcp",
+      headers: mcpHeaders({ authorization: `Bearer ${BEARER}` }),
+      body: toolsListBody,
+    });
+    expect(response.status).toBe(401);
+    expect(response.body).toContain("X-Gateway-S2S");
   });
 });
